@@ -51,6 +51,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .steps{display:grid;gap:0;margin:14px 0 0;padding:0;list-style:none}.steps li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 /* dialogs */
 dialog{border:0;border-radius:16px;padding:0;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--bg);color:var(--ink);box-shadow:0 20px 60px #0006}dialog::backdrop{background:#0b172699}
+.tm{display:grid;grid-template-columns:1fr 1fr;gap:8px}.tm button{display:block;text-align:left;padding:10px 12px;height:auto}.tm button b{display:block}.tm button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--soft)}.tm button[aria-pressed=false] b{font-weight:500}.tl{list-style:none;padding:0;margin:0;counter-reset:n}.tl li{counter-increment:n;display:grid;grid-template-columns:22px auto 1fr auto;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.tl li::before{content:counter(n);color:var(--mut);font-size:14px}.tl li>div{grid-column:3;min-width:0}.tl li>button,.tl li>.up{grid-column:4}.tl li>button{min-height:44px}.tl .ok>div{opacity:.55}.tidy .sm{display:block}.tidy summary{padding:8px 0;cursor:pointer}.tg{margin:6px 0}
 dialog form,dialog .in{padding:20px;display:grid;gap:14px}.fs{align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.fs>*{grid-column:1/-1}.fs>.h{grid-column:span 1}.fs label>span,.lb{display:block;font-size:14px;font-weight:500;margin-bottom:4px}.hint{font-size:14px;color:var(--mut);margin-top:3px;display:block}
 .mon{display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:8px}.err{color:var(--dn);font-weight:500}.pre{background:var(--soft);padding:10px 12px;border-radius:10px;font-size:15px}.act{display:flex;justify-content:flex-end;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:10px 0 2px}
 .pick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.pick button{justify-content:flex-start;min-height:56px;text-align:left}
@@ -561,6 +562,17 @@ const Calc = (() => {
     return out;
   }
 
+  /* ---- ฟาร์มเสียเมื่อไร ตอนปั้นหรือตอนหาของ และหลังเริ่มมานานแค่ไหน ---- */
+  function losses(R, o) {
+    const H = 36e5, dayMs = d => parse(d).getTime(), out = [];
+    for (const s of R.slots) {
+      const word = { grow: 'กำลังปั้น', hunt: 'เริ่มหาของ' }, ph = [...(s.phases || []), ...(s.phase ? [{ k: s.phase, from: s.phaseAt, fromTs: s.phaseTs, cur: true }] : [])].map(p => { const t = +p.fromTs || labelTs(o.log, s, word[p.k], p.from); return { k: p.k, a: t || dayMs(p.from), ok: !!t, b: p.cur ? Infinity : +p.toTs || dayMs(p.to) + 24 * H }; });
+      const G = []; for (const f of R.farms) if (f.slotId === s.id && f.broken) { const l = !f.endTs && o.log.find(l => l.col === 'farms' && l.ts && String(l.label).startsWith(s.name + ' ฟาร์มเสีย') && iso(new Date(l.ts)) === f.ended), t = f.endTs || l?.ts || null, g = G.find(g => t ? g.t && Math.abs(g.t - t) < 6e5 : !g.t && g.day === f.ended); g ? g.n++ : G.push({ t, day: f.ended, n: 1, note: f.note || '' }); }
+      for (const g of G) { const t = g.t || dayMs(g.day) + 12 * H, p = ph.filter(p => p.a <= t + 6e4 && p.b >= t - 6e4).sort((x, y) => y.a - x.a)[0]; out.push({ ...g, at: t, id: s.id, name: s.name, k: p?.k || '', after: p && p.ok && g.t ? Math.max(0, (t - p.a) / H) : null }); }
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+
   /* ---- สุขภาพฟาร์ม: รอบที่เคยหาของ ตายไปเท่าไร อยู่ได้นานแค่ไหน และรอบที่ยังอยู่เสี่ยงแค่ไหน ---- */
   function health(D, R, Z, o) {
     const H = 36e5, noon = d => parse(d).getTime() + 12 * H, made = f => { const n = parseInt(String(f.id).slice(0, 8), 36); return n > 16e11 && n < 4e12 ? n : parse(f.buyDate).getTime(); }, rounds = [];
@@ -649,6 +661,54 @@ const Calc = (() => {
     }) };
   }
 
+  /* ---- จัดคลัง: ของชนิดเดียวกันอยู่ด้วยกัน และแต่ละคลังเป็นหลักพันลงตัว เศษรวมไว้คลังเดียว ----
+     mode few = ใช้คลังให้น้อยที่สุด ไม่ปนกัน ; light = ย้ายน้อยที่สุด อยู่คลังเดิม */
+  function tidy(R, mode = 'few') {
+    const U = 1000, few = mode !== 'light', ST = R.stores, cap = s => s.id ? +s.cap > 0 ? +s.cap : Infinity : 0, bad = new Set(ST.flatMap(s => s.items.filter(x => x.left < 0).map(x => x.p.id)));
+    const cur = ST.map(s => new Map(s.items.filter(x => x.left > 0).map(x => [x.p.id, r2(x.left)]))), tot = new Map(); cur.forEach(m => m.forEach((q, p) => tot.set(p, r2((tot.get(p) || 0) + q))));
+    const own = cur.map(m => { let o = null, b = 0; m.forEach((q, p) => { if (q > b) { b = q; o = p; } }); return o; }), order = [...tot.keys()].sort((a, b) => tot.get(b) - tot.get(a) || (a < b ? -1 : 1)), pin = new Set([...tot.keys()].filter(p => bad.has(p)));
+    /* แบ่งของหนึ่งชนิดลงคลังที่ใช้ได้ room = ที่ว่างสูงสุดของแต่ละคลัง คืนจำนวนเป้าหมาย หรือ null ถ้าใส่ไม่พอ */
+    const fit = (p, room) => {
+      const T = tot.get(p), K = Math.floor(T / U + 1e-9), rem = r2(T - K * U), W = few ? 1e9 : 0; let dp = new Map([['0|' + (rem ? 0 : 1), { c: 0, b: null }]]);
+      room.forEach((m, i) => {
+        const a = cur[i].get(p) || 0, nx = new Map(), put = (k, c, b) => { const o = nx.get(k); if (!o || c < o.c) nx.set(k, { c, b }); };
+        for (const [k, v] of dp) { const [u, h] = k.split('|').map(Number); for (const w of h || !rem ? [0] : [0, 1]) for (let n = 0; n <= K - u; n++) { const q = r2(n * U + (w ? rem : 0)); if (q > m) break; put((u + n) + '|' + (h || w ? 1 : 0), v.c + (q ? W : 0) + Math.max(0, q - a) + (q > a ? 60 : 0) + (q && !a ? 40 : 0), [v.b, q]); } }
+        dp = nx;
+      });
+      let e = dp.get(K + '|1')?.b; if (!e) return null; const out = []; for (; e; e = e[0]) out.unshift(e[1]); return out;
+    };
+    let goal; for (let again = true; again;) {
+      again = false; goal = cur.map(() => new Map()); const used = cur.map(m => { let n = 0; m.forEach((q, p) => { if (pin.has(p)) n += q; }); return n; }), taken = cur.map(m => [...m.keys()].some(p => pin.has(p)));
+      cur.forEach((m, i) => m.forEach((q, p) => { if (pin.has(p)) goal[i].set(p, q); }));
+      const todo = order.filter(p => !pin.has(p));
+      for (const p of todo) {
+        const later = new Set(todo.slice(todo.indexOf(p) + 1)), room = ST.map((s, i) => {
+          if (!s.id) return 0; const c = cap(s) - used[i]; if (c <= 0) return 0;
+          if (few) return taken[i] || own[i] && own[i] !== p && later.has(own[i]) ? 0 : c;
+          let o = 0; cur[i].forEach((q, x) => { if (later.has(x)) o += q; }); return cur[i].has(p) || own[i] == null && cur.some((m, j) => m.has(p) && (!ST[j].id || cap(ST[j]) < m.get(p))) ? Math.max(0, c - o) : 0;
+        }), g = fit(p, room);
+        if (!g) { pin.add(p); again = true; break; }
+        g.forEach((q, i) => { if (q > 0) { goal[i].set(p, q); used[i] = r2(used[i] + q); taken[i] = true; } });
+      }
+    }
+    /* จับคู่ต้นทางกับปลายทาง แล้วเรียงให้ทำตามได้จริง ปลายทางต้องมีที่ว่างก่อนเสมอ */
+    let todo = []; for (const p of order) {
+      const d = [], g = []; ST.forEach((s, i) => { const x = r2((goal[i].get(p) || 0) - (cur[i].get(p) || 0)); if (x < 0) d.push([i, -x]); else if (x > 0) g.push([i, x]); });
+      for (const a of d) { const b = g.find(b => b[1] === a[1]); if (b) { todo.push({ p, from: a[0], to: b[0], qty: a[1] }); a[1] = b[1] = 0; } }
+      for (;;) { const a = d.sort((x, y) => y[1] - x[1])[0], b = g.sort((x, y) => y[1] - x[1])[0]; if (!a || !b || !(a[1] > 0) || !(b[1] > 0)) break; const q = Math.min(a[1], b[1]); todo.push({ p, from: a[0], to: b[0], qty: q }); a[1] = r2(a[1] - q); b[1] = r2(b[1] - q); }
+    }
+    const now = cur.map(m => r2([...m.values()].reduce((a, q) => a + q, 0))), free = i => r2(cap(ST[i]) - now[i]), steps = [], go = (t, q, to = t.to) => { now[t.from] = r2(now[t.from] - q); now[to] = r2(now[to] + q); steps.push({ p: t.p, from: ST[t.from].id, to: ST[to].id, qty: q }); };
+    let stuck = false; for (let g = 0; todo.length; g++) {
+      let t = todo.find(t => free(t.to) >= t.qty); if (t) { go(t, t.qty); todo = todo.filter(x => x !== t); continue; }
+      if (g > 300) { stuck = true; break; }
+      t = [...todo].sort((a, b) => free(b.to) - free(a.to))[0]; const f = free(t.to); if (f > 0) { go(t, f); t.qty = r2(t.qty - f); continue; }
+      const tmp = ST.map((s, i) => i).filter(i => ST[i].id && i !== t.from && !todo.some(x => x.to === i) && free(i) > 0).sort((a, b) => free(b) - free(a))[0]; if (tmp == null) { stuck = true; break; }
+      const q = Math.min(t.qty, free(tmp)); go(t, q, tmp); t.qty = r2(t.qty - q); if (!t.qty) todo = todo.filter(x => x !== t); todo.push({ ...t, from: tmp, qty: q });
+    }
+    const cnt = L => L.filter((m, i) => ST[i].id && m.size).length, sum0 = steps.reduce((a, s) => a + s.qty, 0);
+    return { mode, steps, stuck, skipped: [...pin], pieces: r2(sum0), before: cnt(cur), after: cnt(goal), goal: order.map(p => ({ p, total: tot.get(p), at: ST.map((s, i) => ({ id: s.id, q: goal[i].get(p) || 0, was: cur[i].get(p) || 0 })).filter(x => x.q > 0).sort((a, b) => b.q - a.q) })) };
+  }
+
   /* ยอดคงเหลือต่ำสุดของสินค้าเมื่อไล่ตามวันที่ (รับเข้าก่อนจ่ายออกในวันเดียวกัน) */
   function balance(D, productId) {
     const m = [...D.moves.map(x => [x.date, x.type === 'remove' ? -x.qty : x.type === 'shift' ? 0 : +x.qty, x.productId]), ...D.sales.map(x => [x.date, -x.qty, x.productId])]
@@ -657,7 +717,7 @@ const Calc = (() => {
     for (const [d, q] of m) { b = r2(b + q); if (b < min) { min = b; at = at || d; } }
     return { end: b, min, at };
   }
-  return { run, all, types, cycle, cycleAt, plan, series, balance, byStore, trace, counts, segs, health, unitCost, rounds, r2, iso, parse, addDays, addMonths, days, COLS, CATS, OUT, IN };
+  return { run, all, types, cycle, cycleAt, plan, series, balance, byStore, trace, counts, segs, health, losses, unitCost, rounds, tidy, r2, iso, parse, addDays, addMonths, days, COLS, CATS, OUT, IN };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;
 </script>
@@ -961,6 +1021,30 @@ $('#dlg').addEventListener('submit', async e => {
     const said = type === 'sale' ? `เงินเข้า ${partsTxt(R.saleParts(doc))}` : ''; d.after?.(id); shutForm(); said ? toast(said, 'แก้ไข', () => open('sale', { id })) : toast('บันทึกแล้ว');
   } catch (x) { btn.disabled = false; btn.textContent = 'บันทึก'; er(errText(x)); }
 });
+/* ข้อที่ i ย้ายได้ตอนนี้ไหม คืนข้อความเหตุผลถ้ายังไม่ได้ */
+let busyTidy = false;
+const tidyWhy = s => { const a = R.stores.find(x => x.id === s.from), b = R.stores.find(x => x.id === s.to), f = b && freeIn(b); return !a || !b ? 'คลังถูกลบไปแล้ว' : R.inStore(s.from, s.p) + .001 < s.qty ? `${a.name} ยังมีไม่ถึง ${Q(s.qty)}` : f != null && f + .001 < s.qty ? `${b.name} ว่างแค่ ${Q(Math.max(0, f))}` : ''; };
+async function tidyDo(L) {
+  const t = S.ty, st = t.P[t.mode].steps; let k = 0;
+  for (const i of L) {
+    compute(); const s = st[i], why = tidyWhy(s); if (t.done[i]) continue; if (why) { t.err = `ข้อ ${i + 1} ยังบันทึกไม่ได้: ${why}`; return; }
+    const id = newId(), nm = R.prodName(s.p); try { await setDoc('moves', id, { type: 'shift', storeId: s.from, toId: s.to, productId: s.p, qty: s.qty, date: today(), ts: Date.now() + k++, note: 'จัดคลัง' }); } catch (e) { t.err = errText(e); return; }
+    log('add', 'moves', id, `จัดคลัง ${nm} × ${Q(s.qty)} จาก ${R.storeName(s.from)} ไป ${R.storeName(s.to)}`); t.done[i] = id;
+  }
+}
+function tidyShow(top, err) {
+  const t = S.ty; compute(); err = err || t.err || ''; t.err = ''; FORM = null;
+  const p = t.P[t.mode], left = p.steps.filter((_, i) => !t.done[i]).length, last = t.done.reduce((a, x, i) => x ? i : a, -1), first = p.steps.findIndex((_, i) => !t.done[i]), nm = id => esc(R.storeName(id));
+  const card = (k, h) => { const x = t.P[k], f = x.before - x.after; return `<button type="button" data-a="tidym" data-k="${k}" aria-pressed="${k === t.mode}"><b>${h}</b><span class="sm">${x.steps.length ? `ย้าย ${x.steps.length} ครั้ง ${Q(x.pieces)} ชิ้น${f > 0 ? `<br>ว่างเพิ่ม ${f} คลัง` : '<br>ใช้คลังเท่าเดิม'}` : 'ไม่ต้องย้ายแล้ว'}</span></button>`; };
+  const h = `<div class="in tidy"><h2>ช่วยจัดคลัง</h2><div class="tm" role="group" aria-label="วิธีจัด">${card('few', 'รวมให้น้อยคลัง')}${card('light', 'ย้ายน้อยที่สุด')}</div><p class="sm mut">${t.mode === 'few' ? 'รวมของชนิดเดียวกันไว้ด้วยกัน' : 'ให้ของอยู่คลังเดิม ย้ายแค่ส่วนที่เกิน'} แต่ละคลังเป็นหลักพันลงตัว เศษของแต่ละสินค้าอยู่คลังเดียว</p>
+    ${p.steps.length ? `<ol class="tl">${p.steps.map((s, i) => { const d = t.done[i], why = d ? '' : tidyWhy(s), pr = R.stockBy.get(s.p); return `<li class="${d ? 'ok' : ''}">${pic(pr, 'pi sm1')}<div><b>${esc(R.prodName(s.p))} ${Q(s.qty)}</b><span class="sm">${nm(s.from)} → ${nm(s.to)}</span>${why && i !== first ? '<span class="sm mut">ทำข้อก่อนหน้าก่อน</span>' : why ? `<span class="sm dn">${esc(why)}</span>` : ''}</div>${d ? i === last ? btn('tidyback', 'เลิกทำ', { i }) : '<span class="up">ย้ายแล้ว</span>' : `<button type="button" class="s${i === first ? ' p' : ''}" data-a="tidy1" data-i="${i}"${why ? ' disabled' : ''} aria-label="บันทึกว่าย้ายข้อ ${i + 1} แล้ว">ย้ายแล้ว</button>`}</li>`; }).join('')}</ol>` : `<p><b>${p.skipped.length ? 'ยังจัดต่อไม่ได้' : 'คลังเป็นระเบียบแล้ว'}</b></p>`}
+    ${p.steps.length && !left ? '<p class="up"><b>จัดคลังเสร็จแล้ว</b></p>' : ''}
+    ${p.skipped.length ? `<p class="sm mut">ไม่ได้จัด ${p.skipped.map(x => esc(R.prodName(x))).join(', ')} เพราะที่ว่างไม่พอหรือยอดติดลบ</p>` : ''}
+    ${p.steps.length ? `<details${left ? '' : ' open'}><summary>หลังจัดแล้วแต่ละคลังมีอะไร</summary>${p.goal.map(g => `<p class="tg"><b>${esc(R.prodName(g.p))}</b> <span class="sm">${g.at.map(x => `${nm(x.id)} <b>${Q(x.q)}</b>`).join(', ')}</span></p>`).join('')}</details>` : ''}
+    <p class="dn" role="alert"${err ? '' : ' hidden'}>${esc(err)}${err ? ' ' + btn('tidy', 'คิดแผนใหม่') : ''}</p>
+    <div class="act"><button type="button" data-a="close">ปิด</button>${left > 1 ? '<button type="button" data-a="tidyall">ย้ายครบทุกข้อแล้ว</button>' : ''}</div></div>`;
+  const d = $('#dlg'), y = d.scrollTop; d.innerHTML = h; if (!d.open) d.showModal(); d.scrollTop = top ? 0 : y;
+}
 function shutForm() { FORM = null; $('#dlg').close(); keep(); }
 $('#dlg').addEventListener('close', () => { if (!$('#dlg').open) FORM = null; draw(); });
 
@@ -980,29 +1064,29 @@ const nextName = n => n.replace(/(\s*#(\d+))?$/, (m, a, k) => ' #' + (k ? +k + 1
 function broken(slotId) {
   compute(); const s0 = R.slotBy.get(slotId); if (!s0) return; if (!s0.active && !s0.waiting) return toast('Slot นี้ไม่มีฟาร์มใช้งาน');
   FORM = { run }; const last = R.farms.filter(f => f.slotId === slotId).sort((a, b) => a.buyDate < b.buyDate ? 1 : -1)[0], cur = last?.cur === 'USD' ? 'USD' : 'THB', n0 = s0.active ? 1 : 0;
-  $('#dlg').innerHTML = `<form novalidate><h2>ฟาร์มเสียใน ${esc(s0.name)}</h2><div class="fs">${[{ k: 'n', label: 'เสียกี่ฟาร์ม', type: 'number', min: 0, step: 1, h: 1, hint: `ใช้งานอยู่ ${s0.active} ฟาร์ม` }, { k: 'm', label: 'ซื้อใหม่มาแทนกี่ฟาร์ม', type: 'number', min: 0, step: 1, h: 1, hint: s0.waiting ? `มีรอเปลี่ยนอยู่ก่อนแล้ว ${s0.waiting} ฟาร์ม` : 'ยังไม่ซื้อ ใส่ 0' }, { k: 'rest', label: 'ฟาร์มที่ยังดี', type: 'select', opts: [['keep', 'ใช้ต่อใน Slot นี้'], ['pull', 'ถอนออกทั้งหมด จบรอบนี้']], hint: 'ถอนออก: ไม่นับเป็นฟาร์มเสีย และเก็บ % เสียของรอบนี้ไว้' }, { k: 'date', label: 'วันที่', type: 'date' }, { k: 'amt', label: 'ราคาฟาร์มใหม่ ฟาร์มละ', type: 'money' }, { k: 'note', label: 'หมายเหตุ', type: 'textarea' }].map(f => field(f, { rest: 'keep', n: n0, m: n0 || s0.waiting, date: today(), amt: last?.price ?? '', cur, note: '' })).join('')}</div><p class="pre" id="fpre"></p><p class="err" id="ferr" role="alert"></p><div class="act"><button type="button" data-a="close">ยกเลิก</button><button class="p">บันทึก</button></div></form>`;
+  $('#dlg').innerHTML = `<form novalidate><h2>ฟาร์มเสียใน ${esc(s0.name)}</h2><div class="fs">${[{ k: 'n', label: 'เสียกี่ฟาร์ม', type: 'number', min: 0, step: 1, h: 1, hint: `ใช้งานอยู่ ${s0.active} ฟาร์ม` }, { k: 'm', label: 'ซื้อใหม่มาแทนกี่ฟาร์ม', type: 'number', min: 0, step: 1, h: 1, hint: s0.waiting ? `มีรอเปลี่ยนอยู่ก่อนแล้ว ${s0.waiting} ฟาร์ม` : 'ยังไม่ซื้อ ใส่ 0' }, { k: 'rest', label: 'ฟาร์มที่ยังดี', type: 'select', opts: [['keep', 'ใช้ต่อใน Slot นี้'], ['pull', 'ถอนออกทั้งหมด จบรอบนี้']], hint: 'ถอนออก: ไม่นับเป็นฟาร์มเสีย' }, { k: 'date', label: 'วันที่เสีย', type: 'date', h: 1 }, { k: 'tm', label: 'ราวกี่โมง', type: 'time', h: 1 }, { k: 'amt', label: 'ราคาฟาร์มใหม่ ฟาร์มละ', type: 'money' }, { k: 'note', label: 'หมายเหตุ', type: 'textarea' }].map(f => field(f, { rest: 'keep', n: n0, m: 0, date: today(), tm: hm(Date.now()), amt: last?.price ?? '', cur, note: '' })).join('')}</div><p class="pre" id="fpre"></p><p class="err" id="ferr" role="alert"></p><div class="act"><button type="button" data-a="close">ยกเลิก</button><button class="p">บันทึก</button></div></form>`;
   let own = false; const pick = v => { const F = R.farms.filter(f => f.slotId === slotId).sort((a, b) => a.buyDate < b.buyDate ? -1 : a.buyDate > b.buyDate ? 1 : a.name < b.name ? -1 : 1); return { bad: F.filter(f => f.state === 'active').slice(0, v.n), wait: F.filter(f => f.state === 'expired') }; };
-  let ownN = false; const rd = Calc.health(D, R, RD(), { now: Date.now(), log: LOG, y: CFG?.y, yh: CFG?.yh }).live.find(r => r.id === slotId), was = rd?.dead || 0;
-  const pct = n => { const all = s0.active + was; return all ? `${N0(was + n)} จาก ${N0(all)} ฟาร์ม (${Math.round((was + n) / all * 100)}%)` : ''; };
-  const show = () => { const v = values(), s = R.slotBy.get(slotId), rb = $('#ratebox'); rb.hidden = v.cur !== 'USD'; const n = v.n || 0, m = v.m || 0, lost = r2(pick(v).bad.reduce((a, f) => a + f.cost, 0)), pay = r2(V(v) * m), z = (v.rest === 'pull' ? 0 : s.active - n) + m, avg = (c, k) => k > 0 ? B(r2(c / k)) : '–'; $('#fpre').innerHTML = `${s0.phase === 'hunt' ? `รอบนี้เสียรวม <b>${pct(n)}</b>${was ? ` แจ้งไว้แล้ว ${N0(was)}` : ''}<br>` : ''}${v.rest === 'pull' ? `ถอนฟาร์มดีออก <b>${N0(Math.max(0, s.active - n))} ฟาร์ม</b><br>` : ''}ต้นทุนเดิมของฟาร์มที่เสีย <b>${B(lost)}</b> ยังนับอยู่<br>จ่ายเพิ่ม <b>${B(pay)}</b> ลงเป็นค่าเปลี่ยนฟาร์ม<br>เหลือใช้งาน <b>${Q(z)} ฟาร์ม</b> ต้นทุนจริงเฉลี่ยฟาร์มละ ${avg(s.farmCost, s.active)} → <b>${avg(s.farmCost + pay, z)}</b>`; };
-  $('#dlg form').addEventListener('input', e => { if (e.target.name === 'm') own = true; if (e.target.name === 'n') ownN = true; if (e.target.name === 'rest' && e.target.value === 'pull') { if (!ownN) $('#fm-n').value = 0; if (!own) $('#fm-m').value = 0; } if (e.target.name === 'n' && !own && values().rest !== 'pull') $('#fm-m').value = e.target.value; $('#ferr').textContent = ''; show(); });
+  let ownN = false; const at = v => { const [h, m] = String(v.tm || '').split(':').map(Number); return h >= 0 && m >= 0 ? new Date(v.date + 'T00:00').getTime() + (h * 60 + m) * 6e4 : null; }; /* เวลาที่เสีย */
+  const show = () => { const v = values(), s = R.slotBy.get(slotId), rb = $('#ratebox'); rb.hidden = v.cur !== 'USD'; const n = v.n || 0, m = v.m || 0, lost = r2(pick(v).bad.reduce((a, f) => a + f.cost, 0)), pay = r2(V(v) * m), z = (v.rest === 'pull' ? 0 : s.active - n) + m, avg = (c, k) => k > 0 ? B(r2(c / k)) : '–'; $('#fpre').innerHTML = `${s0.phase ? `จำไว้ว่าเสีย${LK[s0.phase]} ` : ''}${v.rest === 'pull' ? `ถอนฟาร์มดีออก <b>${N0(Math.max(0, s.active - n))} ฟาร์ม</b> ` : ''}เหลือใช้งาน <b>${Q(z)} ฟาร์ม</b>${lost || pay ? `<br>ต้นทุนเดิมของฟาร์มที่เสีย <b>${B(lost)}</b> ยังนับอยู่<br>จ่ายเพิ่ม <b>${B(pay)}</b> ลงเป็นค่าเปลี่ยนฟาร์ม ต้นทุนจริงเฉลี่ยฟาร์มละ ${avg(s.farmCost, s.active)} → <b>${avg(s.farmCost + pay, z)}</b>` : ''}`; };
+  $('#dlg form').addEventListener('input', e => { if (e.target.name === 'm') own = true; if (e.target.name === 'n') ownN = true; if (e.target.name === 'rest' && e.target.value === 'pull') { if (!ownN) $('#fm-n').value = 0; if (!own) $('#fm-m').value = 0; } $('#ferr').textContent = ''; show(); });
+  if (s0.active) { $('#fm-n').insertAdjacentHTML('afterend', `<div class="qk" style="grid-template-columns:1fr"><button type="button" class="s" data-all>ทั้งหมด ${N0(s0.active)}</button></div>`); $('#dlg [data-all]').onclick = () => { const el = $('#fm-n'); el.value = s0.active; el.dispatchEvent(new Event('input', { bubbles: true })); }; }
   show(); if (!$('#dlg').open) $('#dlg').showModal(); $('#dlg').scrollTop = 0;
   async function run() {
     const v = values(), s = R.slotBy.get(slotId), er = t => { $('#ferr').textContent = t; }, int = x => Number.isInteger(x) && x >= 0; v.n ??= 0; v.m ??= 0;
     if (!int(v.n) || !int(v.m)) return er('จำนวนฟาร์มต้องเป็นจำนวนเต็ม'); const pull = v.rest === 'pull'; if (!v.n && !v.m && !pull) return er('ใส่จำนวนฟาร์มที่เสีย'); if (pull && v.n === s.active && !s.active) return er('ไม่มีฟาร์มให้ถอน'); if (v.n > s.active) return er(`ใช้งานอยู่แค่ ${s.active} ฟาร์ม`); if (v.m > v.n + s.waiting) return er(`ซื้อแทนได้ไม่เกิน ${v.n + s.waiting} ฟาร์ม ถ้าต้องการเพิ่มจำนวนฟาร์ม ให้ใช้ “เพิ่มฟาร์ม”`);
-    if (!/^20\d\d-\d\d-\d\d$/.test(v.date) || v.date > today()) return er('วันที่ไม่ถูกต้อง หรือเป็นวันในอนาคต'); if (v.m && !(v.amt >= 0 && v.amt !== null)) return er('ใส่ราคาฟาร์มใหม่'); if (v.m && v.cur === 'USD' && !(v.rate > 0)) return er('กรอกอัตราแลกเปลี่ยน');
+    if (!/^20\d\d-\d\d-\d\d$/.test(v.date) || v.date > today()) return er('วันที่ไม่ถูกต้อง หรือเป็นวันในอนาคต'); const ts = at(v); if (ts && ts > Date.now() + 6e4) return er('เวลาที่เสียอยู่ในอนาคต'); if (v.m && !(v.amt >= 0 && v.amt !== null)) return er('ใส่ราคาฟาร์มใหม่'); if (v.m && v.cur === 'USD' && !(v.rate > 0)) return er('กรอกอัตราแลกเปลี่ยน');
     const { bad, wait: w } = pick(v), good = pull ? R.farms.filter(f => f.slotId === slotId && f.state === 'active' && !bad.includes(f)) : []; if (bad.some(f => f.buyDate > v.date)) return er('วันที่เสียอยู่ก่อนวันที่ซื้อฟาร์มบางอัน ตรวจวันที่อีกครั้ง');
-    const jobs = [...bad, ...w].map((f, i) => ({ f, isBad: i < bad.length, buy: i < v.m })).filter(j => j.isBad || j.buy), rate = pct(v.n), b = $('#dlg .p'); b.disabled = true; let ok = 0, okBad = 0, okBuy = 0, err = null;
+    const jobs = [...bad, ...w].map((f, i) => ({ f, isBad: i < bad.length, buy: i < v.m })).filter(j => j.isBad || j.buy), b = $('#dlg .p'); b.disabled = true; let ok = 0, okBad = 0, okBuy = 0, err = null;
     const one = async ({ f, isBad, buy }) => {
-      if (buy) await setDoc('farms', newId(), { name: nextName(f.name), slotId, price: v.amt, cur: v.cur, ...(v.cur === 'USD' ? { rate: v.rate } : {}), buyDate: v.date, status: 'active', replaces: f.id, oldExpired: f.expiredAt || v.date, ...(isBad && v.date === today() ? { oldExpTs: Date.now() } : {}), ...(isBad ? { oldBroken: true } : {}), note: v.note });
-      else { const { demo, ...d } = strip(D.farms.find(x => x.id === f.id)); await setDoc('farms', f.id, { ...d, expiredAt: v.date, expiredTs: v.date === today() ? Date.now() : null, broken: true, note: v.note || d.note || '' }); }
+      if (buy) await setDoc('farms', newId(), { name: nextName(f.name), slotId, price: v.amt, cur: v.cur, ...(v.cur === 'USD' ? { rate: v.rate } : {}), buyDate: v.date, status: 'active', replaces: f.id, oldExpired: f.expiredAt || v.date, ...(isBad && ts ? { oldExpTs: ts } : {}), ...(isBad ? { oldBroken: true } : {}), note: v.note });
+      else { const { demo, ...d } = strip(D.farms.find(x => x.id === f.id)); await setDoc('farms', f.id, { ...d, expiredAt: v.date, expiredTs: ts, broken: true, note: v.note || d.note || '' }); }
       ok++; if (isBad) okBad++; if (buy) okBuy++; b.textContent = `กำลังบันทึก ${ok}/${jobs.length}`;
     };
     let i = 0; await Promise.all([1, 2, 3].map(async () => { while (i < jobs.length && !err) try { await one(jobs[i++]); } catch (e) { err = e; } }));
-    let okPull = 0; if (!err && good.length) try { const t = v.date === today() ? Date.now() : null; await setMany('farms', good.map(f => { const { demo, ...d } = strip(D.farms.find(x => x.id === f.id)); return [f.id, { ...d, expiredAt: v.date, expiredTs: t, broken: false, pulled: true, note: v.note || d.note || '' }]; }), n => { b.textContent = `กำลังถอน ${n}/${good.length}`; }); okPull = good.length; } catch (e) { err = e; }
+    let okPull = 0; if (!err && good.length) try { const t = ts; await setMany('farms', good.map(f => { const { demo, ...d } = strip(D.farms.find(x => x.id === f.id)); return [f.id, { ...d, expiredAt: v.date, expiredTs: t, broken: false, pulled: true, note: v.note || d.note || '' }]; }), n => { b.textContent = `กำลังถอน ${n}/${good.length}`; }); okPull = good.length; } catch (e) { err = e; }
     if (ok || okPull) log('edit', 'farms', '', `${s.name} ฟาร์มเสีย ${okBad} ซื้อแทน ${okBuy}${okPull ? ` ถอนฟาร์มดี ${okPull}` : ''}${okBuy ? ` ฟาร์มละ ${money(v)}` : ''}`);
     if (err) { compute(); $('#fm-n').value = v.n - okBad; $('#fm-m').value = v.m - okBuy; show(); b.disabled = false; b.textContent = 'บันทึกส่วนที่เหลือ'; return er(`บันทึกได้ ${ok} จาก ${jobs.length} ฟาร์ม ${errText(err)}`); }
-    shutForm(); toast(okPull ? `จบรอบแล้ว เสีย ${rate} ถอนฟาร์มดี ${N0(okPull)}` : `บันทึกแล้ว เสีย ${okBad} ซื้อแทน ${okBuy} ฟาร์ม`);
+    shutForm(); toast(okPull ? `จบรอบแล้ว เสีย ${okBad} ถอนฟาร์มดี ${N0(okPull)}` : `บันทึกแล้ว เสีย ${okBad} ซื้อแทน ${okBuy} ฟาร์ม`);
   }
 }
 
@@ -1088,13 +1172,13 @@ function invPanel(Z, risk) {
 /* ---- ความเสี่ยงฟาร์ม ---- */
 const PC = v => `${Math.round(v * 100)}%`;
 const RL = { over: ['x', 'เกินกำหนดแล้ว'], zone: ['x', 'อยู่ในช่วงที่เคยตาย'], near: ['h', 'ใกล้ช่วงที่เคยตาย'], early: ['g', 'ยังไม่ถึงช่วงที่เคยตาย'], past: ['g', 'รอดช่วงที่เคยตายแล้ว'], none: ['', 'ยังไม่มีข้อมูลเทียบ'] };
+const LK = { grow: 'ตอนปั้น', hunt: 'ตอนหาของ' };
 function advice(K, Z) {
   const L = [], go = (t, d, b) => L.push([t, d, b]), today_ = '<a class="b" href="#today">งานวันนี้</a>', hot = K.live.filter(r => ['over', 'zone'].includes(r.level)), near = K.live.filter(r => r.level === 'near');
   for (const r of hot.filter(r => r.z.est >= 1).sort((a, b) => b.z.est - a.z.est)) go(`ย้ายของออกจาก ${r.name} ตอนนี้`, `มีราว ${N0(r.z.est)} ชิ้น (${B(r.z.inside)}) ${r.level === 'over' ? 'หาของเกินกำหนดแล้ว' : 'อายุเท่ากับ Slot ที่เคยตาย'}`, today_);
   for (const s of R.slots.filter(s => s.status === 'active' && !s.active)) { const left = R.bins.filter(b => b.slotId === s.id && b.left > 0).reduce((a, b) => a + b.left, 0); if (left >= 1) go(`เช็คของค้างใน ${s.name}`, `ไม่มีฟาร์มใช้งานแล้ว แต่ยังบันทึกค้าง ${N0(left)} ชิ้น ถ้าเอาออกไม่ได้ให้แก้เป็น 0 ยอดจะไม่สูงเกินจริง`, '<a class="b" href="#production">แก้จำนวน</a>'); go(`ใส่ฟาร์มใหม่ใน ${s.name}`, `ไม่มีฟาร์มใช้งาน แต่ยังมีค่า Slot วันละราว ${B(s.feeThb / 30.4)}`, btn('open', '+ เพิ่มฟาร์ม', { form: 'farm', slot: s.id }, '')); }
   for (const r of K.live.filter(r => r.low).sort((a, b) => b.idle - a.idle)) go(`${r.coin?.n === 0 ? 'หาสาเหตุอื่นใน' : r.coin ? 'เติมเหรียญใน' : 'เช็คเหรียญใน'} ${r.name}`, r.coin ? `บันทึกว่าเหรียญไม่พอ ${r.coin.n} ฟาร์ม ${r.coin.n ? 'เติมเหรียญหรือเปลี่ยนฟาร์มกลุ่มนี้ก่อน' : 'จึงไม่ใช่เรื่องเหรียญ ให้ดูโรงนาเต็มหรือบอทหลุด'}` : `หาได้น้อยกว่าที่ควร เหมือนมีฟาร์มหยุดราว ${r.idle} ฟาร์ม`, btn('torate', 'ดูอัตรา', {}, ''));
   if (near.length) { const r = near.sort((a, b) => b.hours - a.hours)[0]; go(`เตรียมย้าย ${near.map(r => r.name).join(', ')}`, `จะถึงช่วงที่ Slot อื่นเคยตาย เร็วสุดราว ${clock(r.a + K.life.lo * 36e5)} ย้ายก่อนเวลานั้น`, today_); }
-  if (K.chance) { const need = Math.ceil(K.chance[2].n), grow = Z.list.filter(x => x.s.phase === 'grow').reduce((a, x) => a + x.n, 0); if (need) go(need > grow ? `เตรียมฟาร์มสำรองอีกราว ${N0(need - grow)} ฟาร์ม` : 'ฟาร์มสำรองน่าจะพอ', `5 วันข้างหน้าอาจเสียราว ${N0(need)} ฟาร์ม กำลังปั้นอยู่ ${N0(grow)} ฟาร์ม`, ''); }
   return L;
 }
 function rateCard(r) {
@@ -1132,15 +1216,14 @@ function costCard() {
 }
 const VW = {
   risk() {
-    const Z = RD(), K = Calc.health(D, R, Z, { now: Date.now(), log: LOG, y: CFG?.y, yh: CFG?.yh }), A = advice(K, Z), W = x => clock(x);
-    if (!K.rounds.length) return `<section class="hero"><div><h1>ยังไม่มีข้อมูลความเสี่ยง</h1><p style="margin-top:8px">กด “เริ่มหาของ” ที่หน้า <a href="#today" style="color:inherit">งานวันนี้</a> แล้วระบบจะเริ่มเก็บสถิติให้</p></div></section>`;
-    const c = K.chance;
-    return `<section class="hero"><div><h1>${K.dead ? `ฟาร์มเสียไป ${Math.round(K.pct)}%` : 'ยังไม่มีฟาร์มเสีย'}</h1><p style="margin-top:8px">${K.dead ? `${N0(K.dead)} จาก ${N0(K.farms)} ฟาร์มที่เคยเริ่มหาของ` : `จาก ${N0(K.farms)} ฟาร์มที่เริ่มหาของ`}${c && K.nLive ? ` ใน 24 ชม. ข้างหน้าอาจเสียอีกราว <b>${N0(c[0].n)} ฟาร์ม</b>` : ''}</p>
+    const Z = RD(), K = Calc.health(D, R, Z, { now: Date.now(), log: LOG, y: CFG?.y, yh: CFG?.yh }), A = advice(K, Z), W = x => clock(x), X = Calc.losses(R, { log: LOG }), xs = k => X.filter(x => x.k === k), span = L => { const h = L.map(x => x.after).filter(x => x != null); return h.length ? ` หลังเริ่ม ${Math.max(...h) - Math.min(...h) < 1 ? dur(Math.max(...h)) : `${dur(Math.min(...h))} ถึง ${dur(Math.max(...h))}`}` : ''; };
+    if (!K.rounds.length && !X.length) return `<section class="hero"><div><h1>ยังไม่มีข้อมูลความเสี่ยง</h1><p style="margin-top:8px">กด “เริ่มหาของ” ที่หน้า <a href="#today" style="color:inherit">งานวันนี้</a> แล้วระบบจะเริ่มเก็บข้อมูลให้</p></div></section>`;
+    return `<section class="hero"><div><h1>${X.length ? `เสียล่าสุดที่ ${esc(X[0].name)}` : 'ยังไม่มีฟาร์มเสีย'}</h1>${X.length ? `<p style="margin-top:8px">${X[0].t ? clock(X[0].t) : dt(X[0].day)} ${X[0].k ? LK[X[0].k] : ''}</p><p class="facts"><span>เสียตอนปั้น <b>${xs('grow').length} ครั้ง</b>${span(xs('grow'))}</span><span>เสียตอนหาของ <b>${xs('hunt').length} ครั้ง</b>${span(xs('hunt'))}</span></p>` : ''}
     ${A.length ? `<div class="panel"><h2>ควรทำ</h2><ul class="steps" style="margin-top:6px">${A.slice(0, 7).map(([t, d, b]) => `<li><span><b>${esc(t)}</b><br><span class="sm mut">${esc(d)}</span></span>${b}</li>`).join('')}</ul></div>` : ''}</div></section>
-    <div class="w">${K.live.length ? `${head('Slot ไหนเสี่ยงจะเสีย')}${tbl('risk', [{ h: 'Slot', v: r => `<b>${esc(r.name)}</b> <span class="tag ${RL[r.level][0]}">${RL[r.level][1]}</span>`, t: r => r.name }, { h: 'สถานะ', x: 1, t: r => RL[r.level][1] }, { h: 'หามาแล้ว', v: r => `${r.rough ? 'ราว ' : ''}${dur(r.hours)}`, t: r => (r.hours / 24).toFixed(2) + ' วัน' }, { h: 'ช่วงที่เคยตาย', v: r => !K.life ? '–' : r.level === 'past' || r.level === 'over' ? 'ผ่านมาแล้ว' : `${W(r.a + K.life.lo * 36e5)}<span class="sm">ถึง ${W(r.a + K.life.hi * 36e5)}</span>`, t: r => K.life ? new Date(r.a + K.life.lo * 36e5).toLocaleString('sv') : '' }, { h: 'ถ้าเสียตอนนี้', v: r => `~${N0(r.z.est)} ชิ้น<span class="sm">${B(r.z.inside)}</span>`, t: r => Math.round(r.z.est) }], [...K.live].sort((a, b) => ['over', 'zone', 'near', 'early', 'past', 'none'].indexOf(a.level) - ['over', 'zone', 'near', 'early', 'past', 'none'].indexOf(b.level) || b.z.est - a.z.est))}${K.life ? `<p class="sm mut" style="margin-top:8px">${K.whole} รอบที่เสียหนัก (30% ขึ้นไป) เริ่มเสียหลังหาของมา ${K.life.hi - K.life.lo < 1 ? dur(K.life.hi) : `${dur(K.life.lo)} ถึง ${dur(K.life.hi)}`} รอดช่วงนี้แล้วก็ยังตายได้</p>` : ''}` : ''}
-    ${c && K.nLive ? `${head('โอกาสเสียข้างหน้า')}<div style="margin-top:8px;max-width:640px">${c.map(x => `<div class="ir"><span>ใน ${x.d === 1 ? '24 ชม.' : x.d + ' วัน'}</span><span class="ib" role="img" aria-label="${PC(x.p)}"><i class="kC" style="width:${x.p * 100}%"></i></span><b class="n">${PC(x.p)}</b></div><p class="sm mut">เสียเฉลี่ยราว ${N0(x.n)} จาก ${N0(K.nLive)} ฟาร์ม</p>`).join('')}</div><p class="sm mut" style="margin-top:8px">${K.whole < 5 ? 'ยังหยาบมาก ' : ''}คิดจากรอบที่เสียหนัก ${K.whole} ครั้ง ในเวลาหาของรวม ${Q(Math.round(K.days * 10) / 10)} วัน โอกาสใน 24 ชม. จริงอาจอยู่ระหว่าง ${PC(c[0].lo)} ถึง ${PC(c[0].hi)} จะแม่นขึ้นเมื่อผ่านหลายรอบ</p>` : ''}
+    <div class="w">${X.length ? `${head('ช่วงที่ฟาร์มเสีย', csvb('losses'))}${tbl('losses', [{ h: 'Slot', v: x => `<b>${esc(x.name)}</b> <span class="tag ${x.k === 'grow' ? 'h' : 'x'}">${LK[x.k] || 'ไม่ได้กดสถานะ'}</span>${x.note ? `<span class="sm">${esc(x.note)}</span>` : ''}`, t: x => x.name }, { h: 'ช่วง', x: 1, t: x => LK[x.k] || '' }, { h: 'เสียเมื่อ', v: x => x.t ? `${dt(x.day)}<span class="sm">${hm(x.t)} น.</span>` : dt(x.day), t: x => x.t ? new Date(x.t).toLocaleString('sv') : x.day }, { h: 'หลังเริ่มมา', v: x => x.after == null ? '–' : dur(x.after), t: x => x.after == null ? '' : x.after.toFixed(1) + ' ชม.' }, { h: 'กี่ฟาร์ม', n: 1, v: x => N0(x.n), t: x => x.n }], X)}` : ''}
+    ${K.live.length ? `${head('Slot ไหนเสี่ยงจะเสีย')}${tbl('risk', [{ h: 'Slot', v: r => `<b>${esc(r.name)}</b> <span class="tag ${RL[r.level][0]}">${RL[r.level][1]}</span>`, t: r => r.name }, { h: 'สถานะ', x: 1, t: r => RL[r.level][1] }, { h: 'หามาแล้ว', v: r => `${r.rough ? 'ราว ' : ''}${dur(r.hours)}`, t: r => (r.hours / 24).toFixed(2) + ' วัน' }, { h: 'ช่วงที่เคยตาย', v: r => !K.life ? '–' : r.level === 'past' || r.level === 'over' ? 'ผ่านมาแล้ว' : `${W(r.a + K.life.lo * 36e5)}<span class="sm">ถึง ${W(r.a + K.life.hi * 36e5)}</span>`, t: r => K.life ? new Date(r.a + K.life.lo * 36e5).toLocaleString('sv') : '' }, { h: 'ถ้าเสียตอนนี้', v: r => `~${N0(r.z.est)} ชิ้น<span class="sm">${B(r.z.inside)}</span>`, t: r => Math.round(r.z.est) }], [...K.live].sort((a, b) => ['over', 'zone', 'near', 'early', 'past', 'none'].indexOf(a.level) - ['over', 'zone', 'near', 'early', 'past', 'none'].indexOf(b.level) || b.z.est - a.z.est))}${K.life ? `<p class="sm mut" style="margin-top:8px">รอบก่อน ๆ เริ่มเสียหลังหาของมา ${K.life.hi - K.life.lo < 1 ? dur(K.life.hi) : `${dur(K.life.lo)} ถึง ${dur(K.life.hi)}`} รอดช่วงนี้แล้วก็ยังตายได้</p>` : ''}` : ''}
     ${K.live.length ? `<div id="rate">${head('ของที่หาได้ลดลงไหม')}<p class="sm mut" style="margin:4px 0 12px">เทียบกับอัตราเต็ม ${Q(CFG?.y || 9)} ชิ้นทุก ${Q(CFG?.yh || 2)} ชม. ต่อฟาร์ม คิดจากทุกครั้งที่คุณนับหรือย้าย</p><div class="tg">${[...K.live].sort((a, b) => b.low - a.low || b.drop - a.drop).map(rateCard).join('')}</div></div>` : ''}
-    ${head('ทุกรอบที่เคยหาของ', csvb('rrounds'))}${tbl('rrounds', [{ h: 'Slot', v: r => `<b>${esc(r.name)}</b> <span class="tag ${r.whole ? 'x' : 'g'}">${r.whole ? 'ตายทั้ง Slot' : r.live ? 'ยังหาอยู่' : r.pulled ? `ถอนฟาร์มดี ${N0(r.pulled)}` : 'จบรอบ'}</span>`, t: r => r.name }, { h: 'เริ่มหา', v: r => dt(Calc.iso(new Date(r.a))), t: r => Calc.iso(new Date(r.a)) }, { h: 'อยู่ได้', v: r => `${r.rough ? 'ราว ' : ''}${dur(r.hours)}`, t: r => (r.hours / 24).toFixed(2) + ' วัน' }, { h: 'ฟาร์มเสีย', n: 1, v: r => { const n = r.whole ? r.n : r.n + r.dead; return `${r.dead} / ${n}<span class="sm">${PC(r.dead / Math.max(1, n))}</span>`; }, t: r => r.dead }], [...K.rounds].sort((a, b) => b.b - a.b || b.a - a.a))}<p class="sm mut" style="margin-top:8px">“ราว” คือรอบที่ไม่ได้กดเริ่มหาของตรงเวลา ระบบเดาเวลาเริ่มจากจำนวนของก้อนแรก กดสถานะและแจ้งฟาร์มเสียทันทีที่เกิดขึ้น ตัวเลขจะแม่นขึ้น</p></div>`;
+    </div>`;
   },
   progress() {
     const Z = RD(), H = Z.list.filter(r => r.hunting).sort((a, b) => S.sort === 'auto' ? a.start - b.start : 0), W0 = Z.list.filter(r => !r.hunting), now = Date.now(), sumv = (f) => H.reduce((a, r) => a + f(r), 0);
@@ -1192,7 +1275,7 @@ const VW = {
   },
   stock: { html: () => `<div class="w"><div class="row sp">${sums([['ในคลังพร้อมขาย', B(R.T.stock)], ['ยังอยู่ใน Slot', B(R.T.slotStock)]])}<div class="row">${btn('post', 'คัดลอกโพสต์ขาย', {}, 'p')}${btn('open', 'ย้ายจาก Slot', { form: 'transfer' }, '')}${btn('open', 'เพิ่มเข้าคลัง', { form: 'move', type: 'add' }, '')}${btn('open', 'นำออก', { form: 'move', type: 'remove' }, '')}${D.stores.length ? btn('open', 'ย้ายระหว่างคลัง', { form: 'shift' }, '') : ''}</div></div><p class="sm mut">สินทรัพย์ที่ยังไม่ขาย ไม่รวมในรายได้หรือกำไร</p>
     ${tbl('stock', [{ h: 'สินค้า', v: p => `${pic(p)}<b>${esc(p.name)}</b>`, t: p => p.name }, { h: 'รับจาก Slot', n: 1, v: p => Q(p.produced), t: p => p.produced }, { h: 'เพิ่มเข้า', n: 1, v: p => Q(p.added), t: p => p.added }, { h: 'นำออก', n: 1, v: p => Q(p.removed), t: p => p.removed }, { h: 'ขายแล้ว', n: 1, v: p => Q(p.sold), t: p => p.sold }, { h: 'คงเหลือ', n: 1, v: p => `<b class="${p.left < 0 ? 'dn' : ''}">${Q(p.left)}</b> ${esc(p.unit)}`, t: p => p.left }, { h: 'ราคาประเมิน', n: 1, v: p => priceTxt(p), t: p => p.unitThb }, { h: 'มูลค่า', n: 1, v: p => `<b>${B(p.value)}</b>`, t: p => p.value }, { h: '', v: p => `<div class="row">${btn('open', 'ขาย', { form: 'sale', product: p.id })}${btn('open', 'แก้ราคา', { form: 'product', id: p.id })}</div>` }], R.stock.filter(p => p.produced || p.added || p.sold || p.removed), 'ยังไม่มีของในคลัง ย้ายจาก Slot หรือเพิ่มเข้าคลังได้เลย')}
-    ${head('แยกตามคลัง', sortBox() + btn('open', '+ เพิ่มคลัง', { form: 'store' }))}${tbl('stores', [{ h: 'คลัง', v: s => `<b>${esc(s.name)}</b>${s.note ? `<span class="sm">${esc(s.note)}</span>` : ''}`, t: s => s.name }, { h: 'มีอะไรบ้าง', v: s => s.items.map(x => `<span class="sit">${pic(x.p, 'pi sm1')}${esc(x.p.name)} <b class="${x.left < 0 ? 'dn' : ''}">${Q(x.left)}</b></span><span class="sm mut" style="display:block;margin:-2px 0 6px">จาก ${R.groupLots(R.lotsIn(s.id, x.p.id)).map(([k, n]) => `${k ? esc(R.slotName(k)) : 'ไม่ระบุ Slot'} ${Q(r2(n))}`).join(', ') || '–'}</span>`).join('') || '<span class="mut">ว่าง</span>', t: s => s.items.map(x => `${x.p.name} ${x.left}`).join(' / ') }, { h: 'รวม (ชิ้น)', n: 1, v: s => `<b>${Q(s.total)}</b>${s.cap ? `<span class="sm ${s.total > s.cap ? 'dn' : ''}">${Q(Math.round(s.total / s.cap * 100))}% ของ ${Q(s.cap)}</span>` : ''}`, t: s => s.total }, { h: 'มูลค่า', n: 1, v: s => B(s.value), t: s => s.value }, { h: '', v: s => `<div class="row">${s.total > 0 ? btn('open', 'ขาย', { form: 'sale', store: s.id, product: [...s.items].sort((a, b) => b.left - a.left)[0].p.id }) + (D.stores.length ? btn('open', 'ย้ายคลัง', { form: 'shift', store: s.id }) : '') : ''}${s.id ? ed('store', 'stores', s.id) : ''}</div>` }], R.stores.filter(s => s.id || s.items.length), 'ยังไม่มีคลัง เพิ่มฟาร์มที่ใช้เก็บของ แล้วเลือกได้ตอนย้าย')}
+    ${head('แยกตามคลัง', (D.stores.length > 1 && R.stores.some(s => s.items.length) ? btn('tidy', 'ช่วยจัดคลัง', {}, 's p') : '') + sortBox() + btn('open', '+ เพิ่มคลัง', { form: 'store' }))}${tbl('stores', [{ h: 'คลัง', v: s => `<b>${esc(s.name)}</b>${s.note ? `<span class="sm">${esc(s.note)}</span>` : ''}`, t: s => s.name }, { h: 'มีอะไรบ้าง', v: s => s.items.map(x => `<span class="sit">${pic(x.p, 'pi sm1')}${esc(x.p.name)} <b class="${x.left < 0 ? 'dn' : ''}">${Q(x.left)}</b></span><span class="sm mut" style="display:block;margin:-2px 0 6px">จาก ${R.groupLots(R.lotsIn(s.id, x.p.id)).map(([k, n]) => `${k ? esc(R.slotName(k)) : 'ไม่ระบุ Slot'} ${Q(r2(n))}`).join(', ') || '–'}</span>`).join('') || '<span class="mut">ว่าง</span>', t: s => s.items.map(x => `${x.p.name} ${x.left}`).join(' / ') }, { h: 'รวม (ชิ้น)', n: 1, v: s => `<b>${Q(s.total)}</b>${s.cap ? `<span class="sm ${s.total > s.cap ? 'dn' : ''}">${Q(Math.round(s.total / s.cap * 100))}% ของ ${Q(s.cap)}</span>` : ''}`, t: s => s.total }, { h: 'มูลค่า', n: 1, v: s => B(s.value), t: s => s.value }, { h: '', v: s => `<div class="row">${s.total > 0 ? btn('open', 'ขาย', { form: 'sale', store: s.id, product: [...s.items].sort((a, b) => b.left - a.left)[0].p.id }) + (D.stores.length ? btn('open', 'ย้ายคลัง', { form: 'shift', store: s.id }) : '') : ''}${s.id ? ed('store', 'stores', s.id) : ''}</div>` }], R.stores.filter(s => s.id || s.items.length), 'ยังไม่มีคลัง เพิ่มฟาร์มที่ใช้เก็บของ แล้วเลือกได้ตอนย้าย')}
     ${head('ประวัติเข้าออก', csvb('moves'))}${flt('stock', { q: 'สินค้า Slot หรือหมายเหตุ', sel: ['ประเภท', Object.entries(MT)], dates: 1 })}<div id="list">${VW.stock.list()}</div></div>`,
     list: () => tbl('moves', [{ h: 'สินค้า', v: m => pic(R.stockBy.get(m.productId)) + esc(R.prodName(m.productId)), t: m => R.prodName(m.productId) }, { h: 'วันที่', v: m => dt(m.date), t: m => m.date }, { h: 'ประเภท', v: m => MT[m.type], t: m => MT[m.type] }, { h: 'จำนวน', n: 1, v: m => `<b>${m.sign > 0 ? '+' : m.sign < 0 ? '−' : ''}${Q(m.qty)}</b>`, t: m => m.sign ? m.sign * m.qty : m.qty }, { h: 'คลัง', v: m => esc(R.storeName(m.storeId)) + (m.type === 'shift' ? ` → ${esc(R.storeName(m.toId))}` : ''), t: m => R.storeName(m.storeId) + (m.type === 'shift' ? ' → ' + R.storeName(m.toId) : '') }, { h: 'Slot', v: m => m.slotId ? esc(R.slotName(m.slotId)) : '–', t: m => m.slotId ? R.slotName(m.slotId) : '' }, { h: 'หมายเหตุ', v: m => esc(m.note), t: m => m.note || '' }, { h: '', v: m => `<div class="row">${ed(m.type === 'shift' ? 'shift' : FORMOF[m.col], m.col, m.id)}</div>` }], R.moves.filter(m => hit(S.f.stock, `${R.prodName(m.productId)} ${m.slotId ? R.slotName(m.slotId) : ''} ${R.storeName(m.storeId)} ${m.toId ? R.storeName(m.toId) : ''} ${m.note || ''}`, m.date, m.type))) },
   sales: { html: () => `<div class="w"><div class="row sp">${sums([['รายได้จากการขาย', B(R.T.sale)], ['จำนวนครั้ง', D.sales.length]])}<div class="row">${btn('open', '+ บันทึกขาย', { form: 'sale' }, 'p')}${btn('post', 'คัดลอกโพสต์ขาย', {}, '')}${csvb('sales')}</div></div>${flt('sales', { q: 'สินค้าหรือหมายเหตุ', sel: ['สินค้า', D.products.map(p => [p.id, p.name])], dates: 1 })}<div id="list">${VW.sales.list()}</div></div>`,
@@ -1380,6 +1463,22 @@ const ACT = {
     const no = L.filter(p => !p.price), t = L.map(p => `${p.name}${p.price ? ` ${per(p)}/${p.cur === 'USD' ? '$' : ''}${clean(p.price * per(p))}` : ''} (พร้อมส่ง ${Q(Math.floor(p.left))} ${p.unit || 'ชิ้น'})`).join('\n');
     FORM = null; $('#dlg').innerHTML = `<div class="in"><h2>ข้อความสำหรับโพสต์ขาย</h2><textarea id="post-t" aria-label="ข้อความโพสต์ขาย" rows="${Math.min(12, L.length + 2)}">${esc(t)}</textarea><p class="sm mut">รวมของจากทุกคลัง ไม่รวมของที่ยังอยู่ใน Slot แก้ข้อความก่อนคัดลอกได้${no.length ? `<br>ยังไม่ได้ตั้งราคา: ${no.map(p => esc(p.name)).join(', ')}` : ''}</p><div class="act"><button type="button" data-a="close">ปิด</button><button type="button" class="p" data-a="postcopy">คัดลอก</button></div></div>`;
     if (!$('#dlg').open) $('#dlg').showModal(); $('#dlg').scrollTop = 0; $('#dlg [data-a=postcopy]').focus();
+  },
+  /* ช่วยจัดคลัง: แผนคงที่จนกว่าจะปิดหรือคิดใหม่ ทำทีละข้อแล้วลงบันทึกย้ายคลังให้ */
+  tidy(d = {}) {
+    compute(); const P = { few: Calc.tidy(R, 'few'), light: Calc.tidy(R, 'light') }; S.ty = { P, mode: d.k || S.ty?.mode || 'few', done: [] }; tidyShow(true);
+  },
+  tidym({ k }) { if (busyTidy) return; if (S.ty?.done.some(Boolean)) return ACT.tidy({ k }); S.ty.mode = k; tidyShow(true); },
+  async tidy1({ i }) { if (busyTidy) return; busyTidy = true; try { await tidyDo([+i]); } finally { busyTidy = false; tidyShow(); } },
+  async tidyall() {
+    const t = S.ty, p = t.P[t.mode], L = p.steps.map((_, i) => i).filter(i => !t.done[i]); if (busyTidy || !L.length) return;
+    if (!await ask({ title: `ย้ายในเกมครบทั้ง ${L.length} ข้อแล้วใช่ไหม`, text: 'ระบบจะลงบันทึกย้ายคลังให้ทุกข้อที่เหลือ ถ้ายังไม่ได้ย้ายจริง ยอดในแอปจะไม่ตรงกับในเกม', ok: 'ย้ายครบแล้ว บันทึก' })) return;
+    busyTidy = true; try { await tidyDo(L); } finally { busyTidy = false; tidyShow(); }
+  },
+  async tidyback({ i }) {
+    const t = S.ty, id = t.done[i]; if (busyTidy || !id) return; compute(); const s = t.P[t.mode].steps[i];
+    if (R.inStore(s.to, s.p) < s.qty) return tidyShow(false, `เลิกทำไม่ได้ ${R.storeName(s.to)} มี${R.prodName(s.p)}ไม่พอแล้ว`);
+    busyTidy = true; try { await delDoc('moves', id); log('del', '', '', `เลิกทำการย้าย ${R.prodName(s.p)} × ${Q(s.qty)}`); t.done[i] = null; } catch (e) { return tidyShow(false, errText(e)); } finally { busyTidy = false; } tidyShow();
   },
   async postcopy() {
     const el = $('#post-t'), b = $('#dlg [data-a=postcopy]'); let ok = false; try { await navigator.clipboard.writeText(el.value); ok = true; } catch { el.focus(); el.setSelectionRange(0, el.value.length); try { ok = document.execCommand('copy'); } catch { } }

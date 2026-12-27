@@ -51,6 +51,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .steps{display:grid;gap:0;margin:14px 0 0;padding:0;list-style:none}.steps li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 /* dialogs */
 dialog{border:0;border-radius:16px;padding:0;width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--bg);color:var(--ink);box-shadow:0 20px 60px #0006}dialog::backdrop{background:#0b172699}
+.rec{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:14px;margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--soft)}.rec:empty,.rec[hidden]{display:none}.rec>span:first-child{flex:1 1 180px;min-width:0}.rec button{min-height:40px}
 .tm{display:grid;grid-template-columns:1fr 1fr;gap:8px}.tm button{display:block;text-align:left;padding:10px 12px;height:auto}.tm button b{display:block}.tm button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);background:var(--soft)}.tm button[aria-pressed=false] b{font-weight:500}.tl{list-style:none;padding:0;margin:0;counter-reset:n}.tl li{counter-increment:n;display:grid;grid-template-columns:22px auto 1fr auto;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.tl li::before{content:counter(n);color:var(--mut);font-size:14px}.tl li>div{grid-column:3;min-width:0}.tl li>button,.tl li>.up{grid-column:4}.tl li>button{min-height:44px}.tl .ok>div{opacity:.55}.tidy .sm{display:block}.tidy summary{padding:8px 0;cursor:pointer}.tg{margin:6px 0}
 dialog form,dialog .in{padding:20px;display:grid;gap:14px}.fs{align-content:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.fs>*{grid-column:1/-1}.fs>.h{grid-column:span 1}.fs label>span,.lb{display:block;font-size:14px;font-weight:500;margin-bottom:4px}.hint{font-size:14px;color:var(--mut);margin-top:3px;display:block}
 .mon{display:grid;grid-template-columns:minmax(0,1fr) 104px;gap:8px}.err{color:var(--dn);font-weight:500}.pre{background:var(--soft);padding:10px 12px;border-radius:10px;font-size:15px}.act{display:flex;justify-content:flex-end;gap:8px;position:sticky;bottom:0;background:var(--bg);padding:10px 0 2px}
@@ -661,6 +662,17 @@ const Calc = (() => {
     }) };
   }
 
+  /* ---- แนะนำคลังให้ของ q ชิ้น: รวมกับของเดิมก่อน ไม่มีก็คลังว่าง แล้วค่อยปน ถ้าไม่มีที่เดียวพอจึงแบ่ง ----
+     คืน { parts: [{ id, qty, was, left, kind }], short } ; kind same | empty | mix */
+  function advise(R, p, q, skip = '') {
+    const L = R.stores.filter(s => s.id && s.id !== skip).map(s => { const was = R.inStore(s.id, p), other = s.items.some(x => x.p.id !== p && x.left > 0), free = +s.cap > 0 ? r2(s.cap - s.total) : Infinity; return { id: s.id, was, other, free, kind: other ? 'mix' : was > 0 ? 'same' : 'empty' }; }).filter(x => x.free > 0);
+    if (!L.length) return { parts: [], short: q };
+    const T = { same: 0, empty: 1, mix: 2 }, odd = n => { const x = r2(n % 1000); return x > .001 && x < 999.999; }, rk = x => [T[x.kind], x.kind === 'mix' && !(x.was > 0) ? 1 : 0, odd(x.was + q) ? 1 : 0, x.kind === 'empty' ? x.free : odd(x.was) ? 0 : 1, -x.was, x.kind === 'mix' ? -x.free : 0], cmp = (a, b) => { const x = rk(a), y = rk(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1; return 0; };
+    const part = (x, n) => ({ id: x.id, qty: n, was: x.was, left: r2(x.free - n), kind: x.kind }), one = L.filter(x => x.free + .001 >= q).sort(cmp)[0]; if (one) return { parts: [part(one, q)], short: 0 };
+    const parts = []; let need = q; for (const x of L.sort((a, b) => T[a.kind] - T[b.kind] || b.free - a.free)) { if (need < .001) break; const n = Math.min(need, x.free); parts.push(part(x, n)); need = r2(need - n); }
+    return { parts, short: need };
+  }
+
   /* ---- จัดคลัง: ของชนิดเดียวกันอยู่ด้วยกัน และแต่ละคลังเป็นหลักพันลงตัว เศษรวมไว้คลังเดียว ----
      mode few = ใช้คลังให้น้อยที่สุด ไม่ปนกัน ; light = ย้ายน้อยที่สุด อยู่คลังเดิม */
   function tidy(R, mode = 'few') {
@@ -717,7 +729,7 @@ const Calc = (() => {
     for (const [d, q] of m) { b = r2(b + q); if (b < min) { min = b; at = at || d; } }
     return { end: b, min, at };
   }
-  return { run, all, types, cycle, cycleAt, plan, series, balance, byStore, trace, counts, segs, health, losses, unitCost, rounds, tidy, r2, iso, parse, addDays, addMonths, days, COLS, CATS, OUT, IN };
+  return { run, all, types, cycle, cycleAt, plan, series, balance, byStore, trace, counts, segs, health, losses, unitCost, rounds, tidy, advise, r2, iso, parse, addDays, addMonths, days, COLS, CATS, OUT, IN };
 })();
 if (typeof module !== 'undefined') module.exports = Calc;
 </script>
@@ -963,12 +975,23 @@ function storeRows(p, qty, out, k = 'storeId') {
 }
 const storeHtml = (L, cur) => L.map(x => `<option class="o${x.c}" value="${esc(x.s.id)}"${x.s.id === cur ? ' selected' : ''}>${SI[x.c]} ${esc(x.t)}</option>`).join('');
 const cardStores = (id, prod, qty, cur) => storeHtml(storeRows(R.stockBy.get(prod), qty || 0, false), cur) + '<option value="__new">+ เพิ่มคลังใหม่</option>';
+const recCard = id => { const q = CSS.escape(id), b = $('#td-r-' + q); if (b) b.innerHTML = recHtml(R.stockBy.get($('#td-p-' + q).value), num($('#td-q-' + q).value) || +b.dataset.est, $('#td-s-' + q).value, '', esc(id)); };
 const KEY = '<span class="sm mut" style="display:block">🟢 มีสินค้านี้ · 🟠 ไม่มี · 🔴 เต็มหรือไม่พอ</span>';
+/* คำแนะนำว่าควรเก็บคลังไหน ; card = รหัส Slot ถ้าอยู่บนการ์ด */
+function recHtml(p, qty, cur, skip, card) {
+  if (!p || !D.stores.length) return ''; const has = qty > 0, a = Calc.advise(R, p.id, has ? qty : 1, skip), x = a.parts[0], nm = id => esc(R.storeName(id)); if (!x) return '<span class="dn">ทุกคลังเต็มแล้ว เพิ่มคลังใหม่หรือขายของออกก่อน</span>';
+  const use = (t, n) => ` <button type="button" class="s" data-a="recuse" data-store="${esc(x.id)}"${card ? ` data-id="${card}"` : ''}${n ? ` data-qty="${n}"` : ''}>${t}</button>`;
+  if (a.parts.length > 1 || a.short) return `<span>ไม่มีคลังเดียวที่ใส่ได้หมด แบ่งเป็น ${a.parts.map(x => `<b>${nm(x.id)}</b> ${Q(x.qty)}`).join(', ')}${a.short ? ` <span class="dn">ยังขาดที่อีก ${Q(a.short)}</span>` : ''}${card ? ' กดบันทึกจำนวนก่อน แล้วย้ายทีละส่วนที่หน้าคลัง' : ''}</span>${card ? '' : use(`ใส่ ${nm(x.id)} ก่อน`, x.qty)}`;
+  const tot = r2(x.was + (has ? qty : 0)), room = Number.isFinite(x.left) ? ` ว่างอีก ${Q(has ? x.left : r2(x.left + 1))}` : '', oth = () => R.stores.find(s => s.id === x.id).items.filter(i => i.p.id !== p.id && i.left > 0).map(i => esc(i.p.name)).join(', ');
+  const why = x.kind === 'same' ? has ? `รวมกับ${esc(p.name)}เดิมเป็น ${Q(tot)}${tot % 1000 ? room : ' ลงหลักพันพอดี'}` : `มี${esc(p.name)}อยู่ ${Q(x.was)}${room}` : x.kind === 'empty' ? `คลังว่าง ไม่ปนกับของอื่น${room}` : `ที่ว่างพอ แต่ปนกับ${oth()}`;
+  return `<span>แนะนำ <b>${nm(x.id)}</b> ${why}</span>${cur === x.id ? '<span class="up">เลือกอยู่แล้ว</span>' : use('ใช้คลังนี้')}`;
+}
 function storeLabels(v) {
   if (!['sale', 'shift', 'move', 'transfer'].includes(FORM.type)) return; const id = FORM.type === 'transfer' ? R.bins.find(b => b.id === v.bin)?.productId : v.productId, p = R.stockBy.get(id); if (!p) return;
   for (const k of ['storeId', 'toId']) {
-    const el = $('#fm-' + k); if (!el) continue; const out = k === 'storeId' && (FORM.type === 'sale' || FORM.type === 'shift' || v.type === 'remove'), L = storeRows(p, v.qty || 0, out, k), key = L.map(x => x.s.id + x.c + x.t).join('|'); if (el.dataset.p === key) continue; el.dataset.p = key;
-    el.innerHTML = storeHtml(L, el.value); if (!el.nextElementSibling?.matches('.skey')) el.insertAdjacentHTML('afterend', KEY.replace('sm mut', 'sm mut skey'));
+    const el = $('#fm-' + k); if (!el) continue; const rec = $('#dlg .rec'), into = !FORM.old && (k === 'toId' || FORM.type === 'transfer' || FORM.type === 'move' && v.type !== 'remove'); const out = k === 'storeId' && (FORM.type === 'sale' || FORM.type === 'shift' || v.type === 'remove'), L = storeRows(p, v.qty || 0, out, k), key = L.map(x => x.s.id + x.c + x.t).join('|'); const tip = () => { if (k === 'storeId' && FORM.type === 'shift' || FORM.type === 'sale') return; const h = into ? recHtml(p, v.qty, el.value, FORM.type === 'shift' ? v.storeId : '') : ''; let b = rec; if (!b && h) { el.parentElement.insertAdjacentHTML('beforeend', '<div class="rec" aria-live="polite"></div>'); b = $('#dlg .rec'); } if (b) { if (b.innerHTML !== h) b.innerHTML = h; b.hidden = !h; } };
+    if (el.dataset.p === key) { tip(); continue; } el.dataset.p = key;
+    el.innerHTML = storeHtml(L, el.value); if (!el.nextElementSibling?.matches('.skey')) el.insertAdjacentHTML('afterend', KEY.replace('sm mut', 'sm mut skey')); tip();
   }
 }
 /* เตือนถ้าของใส่คลังปลายทางไม่พอ */
@@ -1201,7 +1224,7 @@ function todayCard(r, noPrice) {
   const d = S.td[r.id] || {}, P0 = d.prod ?? r.prod ?? D.products[0]?.id, st = d.store ?? lastStore(), i = esc(r.id);
   return `<section class="tc${urgent(r) ? ' go' : ''}"><div class="row sp"><h2>${esc(r.name)}</h2><span class="sm mut">${r.n} ฟาร์ม</span></div>${huntRow(r)}${phBox(r.s)}
   ${r.hunting ? `<p class="big">${Q(Math.round(r.est))} <span>ชิ้นโดยประมาณตอนนี้</span></p><p class="sm mut">${r.mv.length || r.bins.some(b => (b.qty > 0 || b.counted) && b.ts >= r.start) ? `นับล่าสุด ${hrs(r.since)}ที่แล้ว` : `เริ่มหามา ${hrs(r.since)}`}${r.full != null ? r.full > 0 ? ` · โรงนาเต็มในอีก ${hrs(r.full)}` : ' · <b class="dn">โรงนาน่าจะเต็มแล้ว</b>' : ''}</p>${evenLine(r, noPrice)}` : `<p class="mut" style="margin:10px 0">${r.s.phase === 'grow' && r.start ? `ปั้นมา ${hrs(r.hours)} พอเริ่มหาแล้วกด “เริ่มหาของ”` : r.n ? 'กดสถานะก่อน จึงจะประมาณจำนวนของได้' : 'ยังไม่มีฟาร์มใช้งานใน Slot นี้'}${r.left ? ` · ค้างอยู่ ${Q(r.left)} ชิ้น` : ''}</p>`}
-  ${D.products.length ? `<div class="tf"><label>นับได้กี่ชิ้น<input id="td-q-${i}" data-td="${i}" data-k="qty" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.qty ?? '')}" placeholder="${r.est >= 1 ? Math.round(r.est) : ''}"></label><label>สินค้า<select id="td-p-${i}" data-td="${i}" data-k="prod">${R.stock.map(p => `<option value="${esc(p.id)}"${p.id === P0 ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>ย้ายไปเก็บที่<select id="td-s-${i}" data-td="${i}" data-k="store">${cardStores(r.id, P0, num(d.qty), st)}</select>${KEY}</label></div><div class="row">${btn('tcount', 'บันทึกจำนวน', { id: r.id }, '')}${btn('tmove', 'ย้ายไปคลัง', { id: r.id }, 'p')}${r.s.active || r.s.waiting ? btn('broken', 'ฟาร์มเสีย', { id: r.id }, '') : ''}</div>` : `<p>${btn('open', 'เพิ่มสินค้าก่อน', { form: 'product' }, '')}</p>`}</section>`;
+  ${D.products.length ? `<div class="tf"><label>นับได้กี่ชิ้น<input id="td-q-${i}" data-td="${i}" data-k="qty" type="number" inputmode="decimal" min="0" step="any" value="${esc(d.qty ?? '')}" placeholder="${r.est >= 1 ? Math.round(r.est) : ''}"></label><label>สินค้า<select id="td-p-${i}" data-td="${i}" data-k="prod">${R.stock.map(p => `<option value="${esc(p.id)}"${p.id === P0 ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label>ย้ายไปเก็บที่<select id="td-s-${i}" data-td="${i}" data-k="store">${cardStores(r.id, P0, num(d.qty), st)}</select>${KEY}</label></div><div class="rec" id="td-r-${i}" data-est="${Math.round(r.est) || 0}">${recHtml(R.stockBy.get(P0), num(d.qty) || Math.round(r.est), st, '', i)}</div><div class="row">${btn('tcount', 'บันทึกจำนวน', { id: r.id }, '')}${btn('tmove', 'ย้ายไปคลัง', { id: r.id }, 'p')}${r.s.active || r.s.waiting ? btn('broken', 'ฟาร์มเสีย', { id: r.id }, '') : ''}</div>` : `<p>${btn('open', 'เพิ่มสินค้าก่อน', { form: 'product' }, '')}</p>`}</section>`;
 }
 /* ---- ต้นทุนต่อ 1,000 ชิ้น ---- */
 const repOf = c => ['fbot', 'proxy', 'bot'].includes(c) ? 'month' : '';
@@ -1464,6 +1487,10 @@ const ACT = {
     FORM = null; $('#dlg').innerHTML = `<div class="in"><h2>ข้อความสำหรับโพสต์ขาย</h2><textarea id="post-t" aria-label="ข้อความโพสต์ขาย" rows="${Math.min(12, L.length + 2)}">${esc(t)}</textarea><p class="sm mut">รวมของจากทุกคลัง ไม่รวมของที่ยังอยู่ใน Slot แก้ข้อความก่อนคัดลอกได้${no.length ? `<br>ยังไม่ได้ตั้งราคา: ${no.map(p => esc(p.name)).join(', ')}` : ''}</p><div class="act"><button type="button" data-a="close">ปิด</button><button type="button" class="p" data-a="postcopy">คัดลอก</button></div></div>`;
     if (!$('#dlg').open) $('#dlg').showModal(); $('#dlg').scrollTop = 0; $('#dlg [data-a=postcopy]').focus();
   },
+  recuse({ id, store, qty }) {
+    if (id) { const s = $('#td-s-' + CSS.escape(id)); if (!s) return; s.value = store; (S.td[id] ||= {}).store = store; return recCard(id); }
+    const s = $('#fm-toId') || $('#fm-storeId'); if (!s) return; s.value = store; if (qty) $('#fm-qty').value = qty; preview(); keep();
+  },
   /* ช่วยจัดคลัง: แผนคงที่จนกว่าจะปิดหรือคิดใหม่ ทำทีละข้อแล้วลงบันทึกย้ายคลังให้ */
   tidy(d = {}) {
     compute(); const P = { few: Calc.tidy(R, 'few'), light: Calc.tidy(R, 'light') }; S.ty = { P, mode: d.k || S.ty?.mode || 'few', done: [] }; tidyShow(true);
@@ -1578,7 +1605,7 @@ function keepChart() { try { localStorage.setItem('gsim-chart', JSON.stringify(S
 $('#main').addEventListener('input', e => {
   const t = e.target; if (t.dataset.f) { (S.f[S.view] ||= {})[t.dataset.f] = t.value; $('#list').innerHTML = VW[S.view].list(); }
   if (t.dataset.xs) { (S.xs[S.xt] ||= {})[t.dataset.xs] = t.value; const x = Calc.types(D, rateNow(), today(), S.xwin).find(x => x.id === S.xt); $('#xout').innerHTML = xout(x); $('#xhead').innerHTML = xhead(x, Calc.plan(x.net, XS(x).base)); xchart(); keep(); }
-  if (t.dataset.td) { if (t.dataset.k === 'store' && t.value === '__new') { t.value = lastStore(); document.activeElement?.blur?.(); open('store'); return; } (S.td[t.dataset.td] ||= {})[t.dataset.k] = t.value; const q = CSS.escape(t.dataset.td), sl = $('#td-s-' + q); if (sl && (t.dataset.k === 'qty' || t.dataset.k === 'prod')) sl.innerHTML = cardStores(t.dataset.td, $('#td-p-' + q).value, num($('#td-q-' + q).value), sl.value); }
+  if (t.dataset.td) { if (t.dataset.k === 'store' && t.value === '__new') { t.value = lastStore(); document.activeElement?.blur?.(); open('store'); return; } (S.td[t.dataset.td] ||= {})[t.dataset.k] = t.value; const q = CSS.escape(t.dataset.td), sl = $('#td-s-' + q); if (sl && (t.dataset.k === 'qty' || t.dataset.k === 'prod')) sl.innerHTML = cardStores(t.dataset.td, $('#td-p-' + q).value, num($('#td-q-' + q).value), sl.value); recCard(t.dataset.td); }
   if (t.dataset.cy) { S.cy[t.dataset.cy] = t.value; $('#cyhero').innerHTML = cyHero(); $('#cyout').innerHTML = cyOut(); $('#cycmp').innerHTML = cyCmp(); keepCy(); }
   if (t.dataset.sim) { S.sim[t.dataset.sim] = t.value; $('#simout').innerHTML = simOut(); }
 });
